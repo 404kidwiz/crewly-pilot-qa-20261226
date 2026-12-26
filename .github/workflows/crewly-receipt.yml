@@ -1,0 +1,43 @@
+name: Crewly Receipt
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+jobs:
+  flow:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Test the PR checkout over loopback
+        env:
+          CREWLY_BASE_URL: http://127.0.0.1:8080
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/crewly-receipt/results.json
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          python3 -m http.server 8080 --bind 127.0.0.1 --directory public > "$RUNNER_TEMP/fixture.log" 2>&1 &
+          trap 'kill "$!" || true' EXIT
+          curl -fsS --retry 8 --retry-connrefused "$CREWLY_BASE_URL/index.json"
+          mkdir -p "$RUNNER_TEMP/crewly" crewly-receipt
+          printf '{"base_url":"%s","head_sha":"%s"}\n' "$CREWLY_BASE_URL" "$HEAD_SHA" > crewly-receipt/crewly-meta.json
+          cp crewly/flows/*.spec.ts "$RUNNER_TEMP/crewly/"
+          cd "$RUNNER_TEMP/crewly"
+          npm init -y >/dev/null
+          npm install --no-save --ignore-scripts --no-audit --no-fund @playwright/test@1
+          npx --no-install playwright test --forbid-only --reporter=json --retries=1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: crewly-receipt
+          path: crewly-receipt/
+          retention-days: 3
